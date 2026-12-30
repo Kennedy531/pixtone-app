@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>pixtone</title>
+  <meta name="description" content="Send a picture to another phone as sound.">
+  <meta name="theme-color" content="#f4f4f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131416" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="pixtone">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>pixtone</h1>
+      <p id="offline" role="status">Checking offline use...</p>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button id="tab-send" role="tab" aria-controls="send" aria-selected="true">Send</button>
+      <button id="tab-receive" role="tab" aria-controls="receive" aria-selected="false">Receive</button>
+    </div>
+
+    <section id="send" role="tabpanel" aria-labelledby="tab-send">
+      <label class="frame" for="file">
+        <canvas id="send-canvas" hidden></canvas>
+        <span id="send-empty">Choose a picture</span>
+      </label>
+      <input id="file" type="file" accept="image/*">
+
+      <div class="options">
+        <label>Detail
+          <select id="size">
+            <option value="96">Low</option>
+            <option value="160" selected>Medium</option>
+            <option value="240">High</option>
+          </select>
+        </label>
+        <label>Room
+          <select id="speed">
+            <option value="fast">Quiet, fast</option>
+            <option value="normal" selected>Normal</option>
+            <option value="robust">Noisy, slow</option>
+          </select>
+        </label>
+      </div>
+
+      <button id="play" class="main" disabled>Play</button>
+      <progress id="send-progress" max="1" value="0" hidden></progress>
+      <p id="send-status" class="status" role="status">Start the other phone listening first.</p>
+    </section>
+
+    <section id="receive" role="tabpanel" aria-labelledby="tab-receive" hidden>
+      <div class="frame">
+        <canvas id="receive-canvas" hidden></canvas>
+        <span id="receive-empty">The picture appears here</span>
+      </div>
+
+      <button id="listen" class="main">Start listening</button>
+      <div id="meter" class="meter" hidden><span>Microphone</span><div><i id="level"></i></div></div>
+      <progress id="receive-progress" max="1" value="0" hidden></progress>
+      <p id="receive-status" class="status" role="status">Hold the phones close together, with the sender's volume up.</p>
+      <button id="save" class="second" hidden>Save picture</button>
+    </section>
+  </main>
+</body>
+</html>
