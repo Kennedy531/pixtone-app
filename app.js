@@ -46,7 +46,7 @@ function setAudioUse(type) {
 // --------------------------------------------------------------- sending
 
 let photo = null; // the chosen picture, as a canvas
-let outgoing = null; // the small greyscale version: {width, height, pixels}
+let outgoing = null; // the small version that gets sent, as described in color.js
 let player = null;
 
 $("file").onchange = async () => {
@@ -62,7 +62,7 @@ $("file").onchange = async () => {
   }
   prepare();
 };
-$("size").onchange = $("speed").onchange = () => {
+$("size").onchange = $("speed").onchange = $("color").onchange = () => {
   stopPlaying();
   prepare();
 };
@@ -112,24 +112,37 @@ function prepare() {
   const small = shrink(photo, photo.width, photo.height, Number($("size").value));
   const { width, height } = small;
   const { data } = small.getContext("2d").getImageData(0, 0, width, height);
-  const pixels = Uint8Array.from({ length: width * height }, (_, i) =>
-    Math.round(0.299 * data[4 * i] + 0.587 * data[4 * i + 1] + 0.114 * data[4 * i + 2]));
-  outgoing = { width, height, pixels };
+  const color = $("color").checked && hasColor(data);
+  const pixels = new Uint8Array(width * height * (color ? 3 : 1));
+  for (let i = 0; i < width * height; i++) {
+    const [red, green, blue] = data.subarray(4 * i, 4 * i + 3);
+    if (color) pixels.set([red, green, blue], 3 * i);
+    else pixels[i] = Math.round(0.299 * red + 0.587 * green + 0.114 * blue);
+  }
+  outgoing = { width, height, color, pixels };
 
   $("send-empty").hidden = true;
   const view = startCanvas($("send-canvas"), width, height);
-  paint(view, pixels, 0, width, height);
+  paint(view, outgoing, 0, height);
   $("play").disabled = false;
-  const { totalSamples } = makeHeader(width, height, SPEEDS[$("speed").value]);
+  const { totalSamples } = makeHeader(width, height, color, SPEEDS[$("speed").value]);
   say("send-status", `${Math.round(totalSamples / SAMPLE_RATE)} seconds of sound. `
     + "Start the other phone listening first.");
 }
 
+/** False for black-and-white photos, which are then sent the quicker way. */
+function hasColor(data) {
+  for (let i = 0; i < data.length; i += 4) {
+    const [red, green, blue] = data.subarray(i, i + 3);
+    if (Math.max(red, green, blue) - Math.min(red, green, blue) > 4) return true;
+  }
+  return false;
+}
+
 function play() {
-  const { pixels, width, height } = outgoing;
   setAudioUse("playback");
   // A sound file in an <audio> element plays even with the silent switch on.
-  const url = URL.createObjectURL(wavFile(encode(pixels, width, height, $("speed").value)));
+  const url = URL.createObjectURL(wavFile(encode(outgoing, $("speed").value)));
   const audio = new Audio(url);
   player = { audio, url };
   $("play").textContent = "Stop";
@@ -279,6 +292,7 @@ function heard(current, message) {
   if (session !== current) return;
   if (message.type === "start") {
     current.receiving = true;
+    current.size = message;
     $("receive-empty").hidden = true;
     $("save").hidden = true;
     incoming = startCanvas($("receive-canvas"), message.width, message.height);
@@ -286,12 +300,12 @@ function heard(current, message) {
     $("receive-progress").value = 0;
     say("receive-status", `Receiving a ${message.width} x ${message.height} picture. Hold still.`);
   } else if (message.type === "row") {
-    paint(incoming, message.pixels, message.row, message.pixels.length, 1);
+    paint(incoming, { ...current.size, pixels: message.pixels }, message.row, 1);
     $("receive-progress").value = message.progress;
   } else if (message.type === "picture") {
-    const { width, height, pixels, rows } = message;
+    const { width, height, rows } = message;
     incoming = startCanvas($("receive-canvas"), width, height);
-    paint(incoming, pixels, 0, width, rows);
+    paint(incoming, message, 0, rows);
     $("save").hidden = rows === 0;
     closeSession();
     say("receive-status", rows === height ? "Picture received."
@@ -331,11 +345,12 @@ function startCanvas(canvas, width, height) {
   return canvas.getContext("2d");
 }
 
-function paint(context, grey, top, width, height) {
-  if (height === 0) return;
-  const image = context.createImageData(width, height);
-  for (let i = 0; i < width * height; i++) {
-    image.data.fill(grey[i], 4 * i, 4 * i + 3);
+/** Draw the first `rows` rows of a picture's pixels, starting at row `top`. */
+function paint(context, { width, color, pixels }, top, rows) {
+  if (rows === 0) return;
+  const image = context.createImageData(width, rows);
+  for (let i = 0; i < width * rows; i++) {
+    for (let c = 0; c < 3; c++) image.data[4 * i + c] = color ? pixels[3 * i + c] : pixels[i];
     image.data[4 * i + 3] = 255;
   }
   context.putImageData(image, 0, top);

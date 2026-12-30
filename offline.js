@@ -1,9 +1,9 @@
 // Keeps a copy of the app on the phone so it opens without a connection.
 // Change VERSION whenever any file in this folder changes.
-const VERSION = "1";
+const VERSION = "2";
 const CACHE = `pixtone-${VERSION}`;
 const FILES = [
-  "./", "index.html", "style.css", "app.js", "codec.js", "worker.js", "microphone.js",
+  "./", "index.html", "style.css", "app.js", "codec.js", "color.js", "worker.js", "microphone.js",
   "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png",
 ];
 

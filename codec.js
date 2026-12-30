@@ -2,6 +2,8 @@
 // transmitter.py and receiver.py, which explain the design. Phones and the
 // command-line version can send pictures to each other, so change them together.
 
+import { fromValues, previewRow, toValues, valuesPerRow } from "./color.js";
+
 export const SAMPLE_RATE = 48000;
 export const SPEEDS = { fast: 5, normal: 10, robust: 20 }; // pixel length, 0.1 ms
 
@@ -30,6 +32,7 @@ const PORCH_SAMPLES = 96;
 const MAX_SIDE = 1024;
 const VERSION = 1;
 const MODE_GREY = 1;
+const MODE_COLOR = 2;
 
 const CHIRP_THRESHOLD = 0.15;
 const MAX_CLOCK_ERROR = 600e-6;
@@ -37,23 +40,26 @@ const TWO_PI = 2 * Math.PI;
 
 // ---------------------------------------------------------------- header
 
-export function makeHeader(width, height, pixelTenthsMs) {
+export function makeHeader(width, height, color, pixelTenthsMs) {
   const sideOk = (n) => Number.isInteger(n) && n >= 1 && n <= MAX_SIDE;
   if (!sideOk(width) || !sideOk(height)) throw new Error("bad picture size");
   if (!(pixelTenthsMs >= 1 && pixelTenthsMs <= 255)) throw new Error("bad pixel length");
   const pixelSamples = (pixelTenthsMs * SAMPLE_RATE) / 10000;
-  const rowSamples = SYNC_SAMPLES + PORCH_SAMPLES + roundHalfEven(width * pixelSamples);
+  const tonesPerRow = valuesPerRow(width, color);
+  const rowSamples = SYNC_SAMPLES + PORCH_SAMPLES + roundHalfEven(tonesPerRow * pixelSamples);
   const totalSamples = ROWS_OFFSET + height * rowSamples + TAIL_SAMPLES;
   // Extra audio to wait for in case the sender's clock runs slow.
   const slack = roundHalfEven(totalSamples * MAX_CLOCK_ERROR) + SAMPLE_RATE / 50;
-  return { width, height, pixelTenthsMs, pixelSamples, rowSamples, totalSamples, slack };
+  return {
+    width, height, color, pixelTenthsMs, pixelSamples, tonesPerRow, rowSamples, totalSamples, slack,
+  };
 }
 
 function headerToBits(header) {
   const bytes = new Uint8Array(HEADER_BYTES);
   const view = new DataView(bytes.buffer);
   view.setUint8(0, VERSION);
-  view.setUint8(1, MODE_GREY);
+  view.setUint8(1, header.color ? MODE_COLOR : MODE_GREY);
   view.setUint16(2, header.width);
   view.setUint16(4, header.height);
   view.setUint8(6, header.pixelTenthsMs);
@@ -66,9 +72,10 @@ function headerFromBits(bits) {
   bits.forEach((bit, i) => { bytes[i >> 3] |= bit << (7 - (i & 7)); });
   const view = new DataView(bytes.buffer);
   if (checksum(bytes.subarray(0, 7)) !== view.getUint16(7)) return null;
-  if (view.getUint8(0) !== VERSION || view.getUint8(1) !== MODE_GREY) return null;
+  const mode = view.getUint8(1);
+  if (view.getUint8(0) !== VERSION || (mode !== MODE_GREY && mode !== MODE_COLOR)) return null;
   try {
-    return makeHeader(view.getUint16(2), view.getUint16(4), view.getUint8(6));
+    return makeHeader(view.getUint16(2), view.getUint16(4), mode === MODE_COLOR, view.getUint8(6));
   } catch {
     return null;
   }
@@ -104,9 +111,10 @@ function chirp() {
   return wave;
 }
 
-/** Turn greyscale pixels (0-255, row by row) into audio samples. */
-export function encode(pixels, width, height, speed = "normal") {
-  const header = makeHeader(width, height, SPEEDS[speed]);
+/** Turn a picture (described in color.js) into audio samples. */
+export function encode(picture, speed = "normal") {
+  const header = makeHeader(picture.width, picture.height, picture.color, SPEEDS[speed]);
+  const values = toValues(picture);
   const out = new Float32Array(header.totalSamples);
   out.set(chirp());
 
@@ -128,14 +136,15 @@ export function encode(pixels, width, height, speed = "normal") {
 
   position = ROWS_OFFSET;
   phase = 0;
-  for (let row = 0; row < height; row++) {
+  for (let row = 0; row < header.height; row++) {
     const rowEnd = position + header.rowSamples;
     tone(SYNC_HZ, SYNC_SAMPLES);
     tone(BLACK_HZ, PORCH_SAMPLES);
     const start = position;
-    for (let x = 0; x < width; x++) {
-      const end = x === width - 1 ? rowEnd : start + Math.ceil((x + 1) * header.pixelSamples);
-      const level = pixels[row * width + x] / 255;
+    const count = header.tonesPerRow;
+    for (let x = 0; x < count; x++) {
+      const end = x === count - 1 ? rowEnd : start + Math.ceil((x + 1) * header.pixelSamples);
+      const level = values[row * count + x] / 255;
       tone(BLACK_HZ + level * (WHITE_HZ - BLACK_HZ), end - position);
     }
   }
@@ -147,9 +156,9 @@ export function encode(pixels, width, height, speed = "normal") {
 
 /**
  * Finds and decodes pictures in audio that arrives in pieces. Calls:
- *   onStart({width, height})       a picture has been found
- *   onRow(row, pixels, progress)   one row, as soon as it is heard
- *   onPicture({width, height, pixels, rows})   the finished picture
+ *   onStart({width, height, color})   a picture has been found
+ *   onRow(row, pixels, progress)      a first version of one row, once heard
+ *   onPicture({width, height, color, pixels, rows})   the finished picture
  */
 export class Receiver {
   constructor({ onStart, onRow, onPicture }) {
@@ -193,7 +202,8 @@ export class Receiver {
       this.waiting = nothing;
       this.searched = 0;
       this.picture = new IncomingPicture(header, this.onRow);
-      this.onStart?.({ width: header.width, height: header.height });
+      const { width, height, color } = header;
+      this.onStart?.({ width, height, color });
       return rest;
     }
     this.waiting = this.waiting.slice(-(ROWS_OFFSET + SAMPLE_RATE / 2));
@@ -214,6 +224,7 @@ class IncomingPicture {
     this.im = new Float32Array(this.needed);
     this.filtered = 0;
     this.previewed = 0;
+    this.preview = new Uint8Array(header.tonesPerRow * header.height);
   }
 
   get full() {
@@ -231,10 +242,10 @@ class IncomingPicture {
     while (this.previewed < header.height) {
       const start = ROWS_OFFSET + this.previewed * header.rowSamples;
       if (start + header.rowSamples > this.filtered) break;
-      const row = new Uint8Array(header.width);
-      readRow(this.re, this.im, start, header, row);
-      this.previewed++;
-      this.onRow?.(this.previewed - 1, row, this.previewed / header.height);
+      const row = this.previewed++;
+      readRow(this.re, this.im, start, header, rowOf(this.preview, row, header));
+      this.onRow?.(row, previewRow(this.preview, header.width, row, header.color),
+        this.previewed / header.height);
     }
     return samples.subarray(used);
   }
@@ -242,16 +253,19 @@ class IncomingPicture {
   decode() {
     this.#filterUpTo(this.needed);
     const { header, re, im } = this;
-    const pixels = new Uint8Array(header.width * header.height);
+    const { width, height, color } = header;
+    const values = new Uint8Array(header.tonesPerRow * height);
     const starts = findRows(re, im, header);
     let rows = 0;
-    while (rows < header.height
+    while (rows < height
            && starts[rows] + header.rowSamples <= this.heard + TAIL_SAMPLES / 2) {
-      const from = rows * header.width;
-      readRow(re, im, starts[rows], header, pixels.subarray(from, from + header.width));
+      readRow(re, im, starts[rows], header, rowOf(values, rows, header));
       rows++;
     }
-    return { width: header.width, height: header.height, pixels, rows };
+    // Rows that were never heard stay black.
+    const pixels = new Uint8Array((color ? 3 : 1) * width * height);
+    if (rows > 0) pixels.set(fromValues(values, width, rows, color));
+    return { width, height, color, pixels, rows };
   }
 
   #filterUpTo(end) {
@@ -287,7 +301,7 @@ const BASEBAND = (() => {
   };
 })();
 
-// Candidate tones every pixel is compared with. They run slightly past black
+// Candidate tones every value is compared with. They run slightly past black
 // and white so that those are not biased inwards.
 const TONE_STEP = 25;
 const FIRST_TONE = BLACK_HZ - 4 * TONE_STEP;
@@ -310,11 +324,15 @@ function probes(length) {
   return probeCache.get(length);
 }
 
+function rowOf(values, row, { tonesPerRow }) {
+  return values.subarray(row * tonesPerRow, (row + 1) * tonesPerRow);
+}
+
 function readRow(re, im, rowStart, header, out) {
   const length = Math.floor(header.pixelSamples);
   const { cos, sin } = probes(length);
   const scores = new Float64Array(TONES);
-  for (let x = 0; x < header.width; x++) {
+  for (let x = 0; x < header.tonesPerRow; x++) {
     const start = rowStart + SYNC_SAMPLES + PORCH_SAMPLES + roundHalfEven(x * header.pixelSamples);
     let best = 0;
     for (let tone = 0, k = 0; tone < TONES; tone++) {
